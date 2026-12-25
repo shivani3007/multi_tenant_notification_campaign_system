@@ -8,6 +8,7 @@ import { DatabaseModule } from './database/database.module';
 import { DeliveriesModule } from './deliveries/deliveries.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { OrganisationsModule } from './organisations/organisations.module';
+import { DeliveryWorkerModule } from './queue/delivery-worker.module';
 import { QueueModule } from './queue/queue.module';
 
 @Module({
@@ -36,6 +37,7 @@ import { QueueModule } from './queue/queue.module';
     DeliveriesModule,
     QueueModule,
     NotificationsModule,
+    DeliveryWorkerModule,
   ],
 })
 export class WorkerModule {}
