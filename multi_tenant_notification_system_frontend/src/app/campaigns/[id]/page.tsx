@@ -10,8 +10,10 @@ import { ProgressBar } from '@/components/progress-bar';
 import { StatusBadge } from '@/components/status-badge';
 import { api, ApiError } from '@/lib/api';
 import {
+  AuthenticatedUser,
   Campaign,
   CampaignProgressEvent,
+  Contact,
   Delivery,
   DeliveryStatus,
   PopulatedContactRef,
@@ -57,6 +59,109 @@ function getContactDisplay(contactRef: Delivery['contactId']): {
   return { name: 'Contact', email: String(contactRef) };
 }
 
+const TEMPLATE_VAR_REGEX = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+const ACTIVE_REMINDER_STATUSES = new Set<DeliveryStatus>([
+  'QUEUED',
+  'PROCESSING',
+  'RETRYING',
+  'SENT',
+]);
+
+function getTimeGreeting(date: Date = new Date()): string {
+  const hour = date.getHours();
+  if (hour < 12) return 'Good morning';
+  if (hour < 17) return 'Good afternoon';
+  return 'Good evening';
+}
+
+function matchesUser(
+  user: AuthenticatedUser,
+  name: string,
+  email: string,
+): boolean {
+  const userEmail = user.email.trim().toLowerCase();
+  const userName = user.name.trim().toLowerCase();
+  return (
+    email.trim().toLowerCase() === userEmail ||
+    name.trim().toLowerCase() === userName
+  );
+}
+
+function getPersonalizedMessage(params: {
+  campaign: Campaign;
+  user: AuthenticatedUser | null;
+  allDeliveries: Delivery[];
+  matchingContact: Contact | null;
+}): { message: string; subtitle: string; isFallbackGreeting: boolean } {
+  const { campaign, user, allDeliveries, matchingContact } = params;
+  const greeting = getTimeGreeting();
+
+  if (!user) {
+    return {
+      message: `Hello ${greeting}`,
+      subtitle: 'No pending appointment reminder',
+      isFallbackGreeting: true,
+    };
+  }
+
+  // Prefer an active/sent delivery for the logged-in user in this campaign
+  const userDelivery = allDeliveries.find((d) => {
+    if (!d.contactId || typeof d.contactId !== 'object') return false;
+    const c = d.contactId as PopulatedContactRef;
+    return (
+      matchesUser(user, c.name, c.email) &&
+      ACTIVE_REMINDER_STATUSES.has(d.status)
+    );
+  });
+
+  // Also allow DRAFT campaigns where deliveries haven't been created yet
+  const isDraftTargetMatch =
+    campaign.status === 'DRAFT' &&
+    matchingContact !== null &&
+    !matchingContact.optedOut &&
+    (campaign.targetTags.length === 0 ||
+      matchingContact.tags.some((t) => campaign.targetTags.includes(t)));
+
+  if (!userDelivery && !isDraftTargetMatch) {
+    return {
+      message: `Hello ${greeting}`,
+      subtitle: `No pending appointment reminder for ${user.name}`,
+      isFallbackGreeting: true,
+    };
+  }
+
+  if (userDelivery?.renderedMessage) {
+    return {
+      message: userDelivery.renderedMessage,
+      subtitle: `Personalized for ${user.name}`,
+      isFallbackGreeting: false,
+    };
+  }
+
+  const variables: Record<string, string> = {
+    ...(matchingContact?.attributes ?? {}),
+    name: user.name,
+    email: user.email,
+  };
+
+  const rendered = campaign.messageTemplate.replace(
+    TEMPLATE_VAR_REGEX,
+    (_full, key: string) => {
+      const value = variables[key];
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return value;
+      }
+      return key === 'date' ? 'TBD' : '';
+    },
+  );
+
+  return {
+    message: rendered.trim(),
+    subtitle: `Personalized for ${user.name}`,
+    isFallbackGreeting: false,
+  };
+}
+
 export default function CampaignDetailsPage() {
   const { id } = useParams<{ id: string }>();
   const { user } = useAuth();
@@ -64,6 +169,8 @@ export default function CampaignDetailsPage() {
 
   const [campaign, setCampaign] = useState<Campaign | null>(null);
   const [deliveries, setDeliveries] = useState<Delivery[]>([]);
+  const [allCampaignDeliveries, setAllCampaignDeliveries] = useState<Delivery[]>([]);
+  const [matchingContact, setMatchingContact] = useState<Contact | null>(null);
   const [deliveryTotal, setDeliveryTotal] = useState(0);
   const [statusFilter, setStatusFilter] = useState<DeliveryStatus | 'ALL'>('ALL');
   const [page, setPage] = useState(1);
@@ -114,6 +221,32 @@ export default function CampaignDetailsPage() {
       void fetchCampaign();
     }
   }, [user, id, fetchCampaign]);
+
+  useEffect(() => {
+    if (!user || !id) return;
+    let active = true;
+
+    const loadUserMatchContext = async () => {
+      try {
+        const [unfiltered, contacts] = await Promise.all([
+          api.getCampaignDeliveries(id, { page: 1, limit: 100 }),
+          api.listContacts(),
+        ]);
+        if (!active) return;
+        setAllCampaignDeliveries(unfiltered.items);
+        const matched =
+          contacts.find((c) => matchesUser(user, c.name, c.email)) ?? null;
+        setMatchingContact(matched);
+      } catch {
+        // Non-fatal; falls back to time-based greeting
+      }
+    };
+
+    void loadUserMatchContext();
+    return () => {
+      active = false;
+    };
+  }, [user, id, campaign?.status]);
 
   useEffect(() => {
     if (user && id && campaign) {
@@ -444,9 +577,30 @@ export default function CampaignDetailsPage() {
           <h2 className="text-sm font-semibold text-slate-900">
             Message Template
           </h2>
-          <p className="mt-2 rounded-lg bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">
-            {campaign.messageTemplate}
-          </p>
+          {(() => {
+            const personalized = getPersonalizedMessage({
+              campaign,
+              user,
+              allDeliveries: allCampaignDeliveries,
+              matchingContact,
+            });
+            return (
+              <>
+                <p className="mt-2 whitespace-pre-line rounded-lg bg-slate-50 p-3 text-xs leading-relaxed text-slate-700">
+                  {personalized.message}
+                </p>
+                <p
+                  className={`mt-1.5 text-[11px] ${
+                    personalized.isFallbackGreeting
+                      ? 'text-slate-500'
+                      : 'font-medium text-emerald-700'
+                  }`}
+                >
+                  {personalized.subtitle}
+                </p>
+              </>
+            );
+          })()}
           <div className="mt-3 flex flex-wrap gap-1">
             {campaign.targetTags.length === 0 ? (
               <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-500">
