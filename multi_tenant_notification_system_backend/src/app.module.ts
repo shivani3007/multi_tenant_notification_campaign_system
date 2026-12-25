@@ -11,6 +11,7 @@ import { ContactsModule } from './contacts/contacts.module';
 import { getMongoDatabaseConfig } from './database/database.config';
 import { DatabaseModule } from './database/database.module';
 import { DeliveriesModule } from './deliveries/deliveries.module';
+import { HealthModule } from './health/health.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { OrganisationsModule } from './organisations/organisations.module';
 import { QueueModule } from './queue/queue.module';
@@ -42,6 +43,7 @@ import { UsersModule } from './users/users.module';
     ContactsModule,
     CampaignsModule,
     DeliveriesModule,
+    HealthModule,
     QueueModule,
     NotificationsModule,
   ],
