@@ -196,11 +196,12 @@ npm run build     # Verifies dist/main.js and dist/worker.js compile under stric
 - [x] SSE live progress endpoint (`GET /campaigns/:id/events`) backed by Redis Pub/Sub
 - [x] `GET /health`, multi-stage backend `Dockerfile`, and `docker-compose.yml` (`mongodb`, `redis`, `backend-api`, scalable `backend-worker`)
 - [x] Automated Jest tests covering **all 5 required scenarios** (3 suites, 22/22 passing)
+- [x] Next.js 15 App Router frontend (`/login`, `/dashboard`, `/contacts`, `/campaigns/new`, `/campaigns/[id]`) with JWT auth protection, role-aware controls (`ADMIN` / `MEMBER`), `fetch()` SSE live progress, personalized Message Template card (with time-based greeting fallback), loading skeletons, and inline `403`/`409` error handling (`tsc --noEmit`: 0 errors)
 
 ### Not Yet Completed
-- [ ] Next.js frontend pages (`/login`, `/dashboard`, `/contacts`, `/campaigns/new`, `/campaigns/[id]`) — currently only root config and App Router shell exist
-- [ ] Live end-to-end Docker Compose smoke test (running `docker compose up -d --build`, seeding live MongoDB, verifying SSE stream and scaled workers)
+- [ ] Live end-to-end Docker Compose smoke test across all containers (`docker compose up -d --build --scale backend-worker=3`, verifying live SSE stream, crash recovery, and multi-org fairness under load)
 - [ ] Bonus CSV contact import endpoint
+- [ ] Next.js `npm run build` / `npm run lint` production build check and optional frontend service in `docker-compose.yml`
 
 ### Future Improvements (With Additional Time)
 - Implement a **transactional outbox** pattern between MongoDB delivery creation and BullMQ enqueueing so launch is crash-safe if Redis fails mid-request
