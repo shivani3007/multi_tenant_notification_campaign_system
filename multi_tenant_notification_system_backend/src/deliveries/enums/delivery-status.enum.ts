@@ -1,0 +1,9 @@
+export enum DeliveryStatus {
+  QUEUED = 'QUEUED',
+  PROCESSING = 'PROCESSING',
+  RETRYING = 'RETRYING',
+  SENT = 'SENT',
+  FAILED = 'FAILED',
+  SKIPPED = 'SKIPPED',
+  CANCELLED = 'CANCELLED',
+}
