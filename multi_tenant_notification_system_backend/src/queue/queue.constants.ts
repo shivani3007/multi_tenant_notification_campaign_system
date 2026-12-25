@@ -31,6 +31,7 @@ export function buildDeduplicatedJobOptions(
   overrides: Omit<JobsOptions, 'jobId'> = {},
 ): JobsOptions {
   return {
+    removeOnComplete: true,
     ...overrides,
     jobId: buildBullMqJobId(idempotencyKey),
   };

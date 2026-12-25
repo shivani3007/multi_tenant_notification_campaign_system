@@ -205,6 +205,63 @@ export class DeliveriesService {
       .exec();
   }
 
+  async markRetrying(
+    deliveryId: string | Types.ObjectId,
+    nextRetryAt: Date,
+    lastError: string,
+  ): Promise<DeliveryDocument | null> {
+    return this.deliveryModel
+      .findOneAndUpdate(
+        {
+          _id: deliveryId,
+          status: DeliveryStatus.PROCESSING,
+        },
+        {
+          $set: {
+            status: DeliveryStatus.RETRYING,
+            nextRetryAt,
+            lastError,
+          },
+          $unset: {
+            lockedAt: 1,
+          },
+        },
+        { new: true },
+      )
+      .exec();
+  }
+
+  async markFailed(
+    deliveryId: string | Types.ObjectId,
+    lastError: string,
+  ): Promise<DeliveryDocument | null> {
+    return this.deliveryModel
+      .findOneAndUpdate(
+        {
+          _id: deliveryId,
+          status: {
+            $in: [
+              DeliveryStatus.QUEUED,
+              DeliveryStatus.RETRYING,
+              DeliveryStatus.PROCESSING,
+            ],
+          },
+        },
+        {
+          $set: {
+            status: DeliveryStatus.FAILED,
+            lastError,
+          },
+          $unset: {
+            lockedAt: 1,
+            nextRetryAt: 1,
+          },
+        },
+        { new: true },
+      )
+      .exec();
+  }
+
   async markSkipped(
     deliveryId: string | Types.ObjectId,
     skipReason: string,
@@ -267,6 +324,30 @@ export class DeliveriesService {
       .exec();
   }
 
+  /**
+   * Releases a claimed delivery back to QUEUED when a campaign is paused
+   * right before calling the provider, without wasting a retry attempt.
+   */
+  async releaseClaimForPause(
+    deliveryId: string | Types.ObjectId,
+  ): Promise<DeliveryDocument | null> {
+    return this.deliveryModel
+      .findOneAndUpdate(
+        {
+          _id: deliveryId,
+          status: DeliveryStatus.PROCESSING,
+          attempts: { $gt: 0 },
+        },
+        {
+          $set: { status: DeliveryStatus.QUEUED },
+          $unset: { lockedAt: 1 },
+          $inc: { attempts: -1 },
+        },
+        { new: true },
+      )
+      .exec();
+  }
+
   async findByIdempotencyKey(
     idempotencyKey: string,
   ): Promise<DeliveryDocument | null> {
@@ -282,5 +363,143 @@ export class DeliveriesService {
       return null;
     }
     return this.deliveryModel.findOne(filter).exec();
+  }
+
+  async findByCampaignForOrg(
+    organisationId: string,
+    campaignId: string,
+    options: { status?: DeliveryStatus; page?: number; limit?: number } = {},
+  ): Promise<{
+    items: DeliveryDocument[];
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const page = Math.max(options.page ?? 1, 1);
+    const limit = Math.min(Math.max(options.limit ?? 20, 1), 100);
+    const skip = (page - 1) * limit;
+
+    const filter: Record<string, unknown> = {
+      organisationId: toObjectId(organisationId, 'organisationId'),
+      campaignId: toObjectId(campaignId, 'campaignId'),
+    };
+    if (options.status) {
+      filter.status = options.status;
+    }
+
+    const [items, total] = await Promise.all([
+      this.deliveryModel
+        .find(filter)
+        .populate('contactId', 'name email optedOut')
+        .sort({ updatedAt: -1, createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+      this.deliveryModel.countDocuments(filter).exec(),
+    ]);
+
+    return { items, total, page, limit };
+  }
+
+  async findPendingForCampaign(
+    campaignId: string | Types.ObjectId,
+  ): Promise<DeliveryDocument[]> {
+    const id =
+      typeof campaignId === 'string'
+        ? toObjectId(campaignId, 'campaignId')
+        : campaignId;
+
+    return this.deliveryModel
+      .find({
+        campaignId: id,
+        status: { $in: [DeliveryStatus.QUEUED, DeliveryStatus.RETRYING] },
+      })
+      .exec();
+  }
+
+  async cancelPendingForCampaign(
+    campaignId: string | Types.ObjectId,
+    reason = 'Campaign cancelled',
+  ): Promise<number> {
+    const id =
+      typeof campaignId === 'string'
+        ? toObjectId(campaignId, 'campaignId')
+        : campaignId;
+
+    const result = await this.deliveryModel
+      .updateMany(
+        {
+          campaignId: id,
+          status: { $in: [DeliveryStatus.QUEUED, DeliveryStatus.RETRYING] },
+        },
+        {
+          $set: {
+            status: DeliveryStatus.CANCELLED,
+            skipReason: reason,
+          },
+          $unset: {
+            lockedAt: 1,
+            nextRetryAt: 1,
+          },
+        },
+      )
+      .exec();
+
+    return result.modifiedCount;
+  }
+
+  async aggregateCampaignCounters(campaignId: string | Types.ObjectId): Promise<{
+    total: number;
+    queued: number;
+    sent: number;
+    failed: number;
+    skipped: number;
+    retrying: number;
+  }> {
+    const id =
+      typeof campaignId === 'string'
+        ? toObjectId(campaignId, 'campaignId')
+        : campaignId;
+
+    const rows = await this.deliveryModel
+      .aggregate<{ _id: DeliveryStatus; count: number }>([
+        { $match: { campaignId: id } },
+        { $group: { _id: '$status', count: { $sum: 1 } } },
+      ])
+      .exec();
+
+    const counters = {
+      total: 0,
+      queued: 0,
+      sent: 0,
+      failed: 0,
+      skipped: 0,
+      retrying: 0,
+    };
+
+    for (const row of rows) {
+      counters.total += row.count;
+      switch (row._id) {
+        case DeliveryStatus.QUEUED:
+        case DeliveryStatus.PROCESSING:
+          counters.queued += row.count;
+          break;
+        case DeliveryStatus.RETRYING:
+          counters.retrying += row.count;
+          break;
+        case DeliveryStatus.SENT:
+          counters.sent += row.count;
+          break;
+        case DeliveryStatus.FAILED:
+          counters.failed += row.count;
+          break;
+        case DeliveryStatus.SKIPPED:
+        case DeliveryStatus.CANCELLED:
+          counters.skipped += row.count;
+          break;
+      }
+    }
+
+    return counters;
   }
 }
